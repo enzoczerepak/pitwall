@@ -556,6 +556,7 @@ async function loadSessions(){
 }
 async function init(){
   clearTimeout(S.retry);status('Calentando neumáticos…');
+  if(!S.token){try{const c=await CRED.load();if(c&&c.u)await of1Login(c.u,c.p)}catch(e){}}
   try{
     S.sessions=await loadSessions();
     if(!S.sessions.length){status('Todavía no hay sesiones disponibles.');return}
@@ -796,7 +797,7 @@ sk.addEventListener('input',()=>{dragging=true});
 sk.addEventListener('change',()=>{dragging=false;seekTo(+sk.value)});
 function openAcc(){
   pfEditor();$('#pfMsg').textContent='';
-  if(window.pitwall?.getUrl){$('#appSec').hidden=false;window.pitwall.getUrl().then(u=>{$('#upUrl').value=u||'';$('#upMsg').textContent=u?'Cargando desde: '+u:'Usando la versión interna.'})}
+  if(window.pitwall?.getUrl){$('#appSec').hidden=false;window.pitwall.getUrl().then(u=>{$('#upUrl').value=u||'';$('#upMsg').textContent=u?'Se actualiza desde: '+u:'Usando la versión interna.'})}
   const inn=!!S.token;$('#accForm').hidden=inn;$('#accIn').hidden=!inn;$('#accErr').hidden=true;
   $('#accU').value=ls('of1u')||'';$('#accP').value='';
   $('#accSt').textContent=inn?'Conectado como '+(ls('of1u')||'tu cuenta')+'. Datos en vivo activados'+(S.live?' (sesión en curso).':'.'):'Sin cuenta: se ve la última sesión terminada. Con la cuenta Sponsor de OpenF1, todo en vivo.';
