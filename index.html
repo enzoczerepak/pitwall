@@ -155,6 +155,7 @@ select{background:var(--panel);border:1px solid var(--line);border-radius:10px;m
     <button id="cfgBtn" aria-label="Ajustes"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
   </header>
   <p id="status"></p>
+  <p id="diag" hidden style="font:600 12px var(--cond);color:var(--mute);margin:-4px 0 10px;letter-spacing:.2px"></p>
 <style>
 #topbar{flex-wrap:nowrap}#topbar select{flex:1 1 auto;width:0}#cfgBtn{width:44px;padding:0;display:grid;place-items:center;flex:none}#topbar .chip,#backBtn{flex:none}
 .ctl{display:flex;gap:10px;align-items:center;margin:0 0 12px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:4px 10px 4px 4px}
@@ -471,7 +472,7 @@ async function of1Login(u,p){
   if(window.pitwall?.token){const x=await window.pitwall.token(u,p);if(x.status===0)throw new Error('Sin conexión con OpenF1.');r={status:x.status,ok:x.status===200,json:async()=>JSON.parse(x.body)}}
   else r=await fetch('https://api.openf1.org/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({username:u,password:p})});
   if(!r.ok)throw new Error(r.status===401?'Email o contraseña incorrectos.':'OpenF1 respondió '+r.status+'.');
-  const j=await r.json();S.token=j.access_token;S.tokExp=Date.now()+(+j.expires_in||3600)*1000;
+  const j=await r.json();const had=S.token;S.token=j.access_token;if(had&&had!==S.token&&LIVE.client)setTimeout(startStream,100);S.tokExp=Date.now()+(+j.expires_in||3600)*1000;
   ls('tok',S.token);ls('tokExp',String(S.tokExp));ls('of1u',u);
 }
 let renewing=null;
@@ -576,6 +577,7 @@ async function pick(ses){
   S.gen++;S.ses=ses;S.outline=null;S.bounds=null;resetRace();S.radio=[];
   const k=ses.session_key,now=Date.now();
   S.live=!!S.token&&now>=pd(ses.date_start)&&now<pd(ses.date_end)+600000;
+  if(S.live)startStream();else stopStream();
   $('#mode').textContent=S.live?'En vivo':'Replay';$('#mode').classList.toggle('live',S.live);
   $('#trkL').textContent=(ses.circuit_short_name||ses.location||'Circuito')+' · '+(SN[ses.session_name]||ses.session_name);
   status('Abriendo la radio de '+(SN[ses.session_name]||ses.session_name)+'…');
@@ -659,7 +661,7 @@ async function fill(){
     const lc0=S.car.at(-1)?.t||0,ll0=S.loc.at(-1)?.t||0;
     const cc=c.map(x=>({t:pd(x.date),v:x.speed||0,rpm:x.rpm||0,gear:x.n_gear||0,thr:x.throttle||0,brk:x.brake||0,drs:x.drs||0})).filter(x=>x.t>lc0).sort((a,b)=>a.t-b.t);
     const lc=l.filter(x=>x.x||x.y).map(x=>({t:pd(x.date),x:x.x,y:x.y})).filter(x=>x.t>ll0).sort((a,b)=>a.t-b.t);
-    S.car.push(...cc);S.loc.push(...lc);
+    S.car.push(...cc);S.loc.push(...lc);S.rest={car:c.length,loc:l.length,at:Date.now()};
     if(S.live){const t=Math.min(S.car.at(-1)?.t||from,S.loc.at(-1)?.t||from);S.bufEnd=Math.max(t,from)}
     else S.bufEnd=to;
     if(S.ci>3000){S.car.splice(0,2000);S.ci-=2000}
@@ -759,7 +761,14 @@ function renderLap(){
   $('#pos').textContent='P'+(P||'–');
 }
 let dragging=false;
+function renderDiag(){
+  const el=$('#diag');if(!S.live){el.hidden=true;return}
+  const ago=t=>t?Math.round((Date.now()-t)/1000)+' s':'–';const st=LIVE.stats;
+  el.hidden=false;
+  el.textContent=`Streaming: ${LIVE.err||'conectado'} · ubicación ${st.loc.n} (última hace ${ago(st.loc.t)}) · telemetría ${st.car.n} (última hace ${ago(st.car.t)}) · consultas: ubicación ${S.restR?.loc??S.rest?.loc??'–'}, telemetría ${S.rest?.car??'–'}`;
+}
 function renderClock(){
+  renderDiag();
   if(S.live){$('#clock').textContent='En vivo';return}
   const e=Math.max(0,S.simT-S.t0)/1000,h=Math.floor(e/3600),m=Math.floor(e%3600/60),s=Math.floor(e%60);
   $('#clock').textContent=`T+ ${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`+(S.waiting&&S.playing?' · cargando':'');
@@ -823,6 +832,41 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.live)S.
 
 
 
+
+/* ---------- streaming en vivo (MQTT por WebSocket de OpenF1) ---------- */
+const LIVE={client:null,err:'',stats:{loc:{n:0,t:0},car:{n:0,t:0}}};
+function loadMqtt(){return window.mqtt?Promise.resolve():new Promise((res,rej)=>{const sc=document.createElement('script');sc.src='https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js';sc.onload=res;sc.onerror=()=>rej(new Error('no se pudo cargar el cliente de streaming'));document.head.appendChild(sc)})}
+function stopStream(){if(LIVE.client){try{LIVE.client.end(true)}catch(e){}LIVE.client=null}}
+async function startStream(){
+  stopStream();if(!S.live||!S.token)return;
+  LIVE.err='conectando…';LIVE.stats={loc:{n:0,t:0},car:{n:0,t:0}};
+  try{await loadMqtt()}catch(e){LIVE.err=e.message;return}
+  if(!S.live||!S.token)return;
+  const c=window.mqtt.connect('wss://mqtt.openf1.org:8084/mqtt',{username:ls('of1u')||'pitwall',password:S.token,reconnectPeriod:5000,connectTimeout:15000,clean:true,protocolVersion:4});
+  LIVE.client=c;
+  c.on('connect',()=>{LIVE.err='';c.subscribe(['v1/location','v1/car_data'],{qos:0},er=>{if(er)LIVE.err='suscripción rechazada: '+er.message})});
+  c.on('error',er=>{LIVE.err=er.message||String(er)});
+  c.on('offline',()=>{LIVE.err='sin conexión'});
+  c.on('reconnect',()=>{LIVE.err='reconectando…'});
+  c.on('message',(topic,buf)=>{
+    let r;try{r=JSON.parse(typeof buf==='string'?buf:new TextDecoder().decode(buf))}catch(e){return}
+    if(!S.ses||r.session_key!==S.ses.session_key)return;
+    const t=pd(r.date);if(!t)return;
+    if(topic.endsWith('location')){
+      LIVE.stats.loc.n++;if(t>LIVE.stats.loc.t)LIVE.stats.loc.t=t;
+      if(!(r.x||r.y))return;
+      const row={t,n:r.driver_number,x:r.x,y:r.y};
+      if(!R.loc.length||t>=R.loc[R.loc.length-1].t)R.loc.push(row);
+      if(S.drv&&r.driver_number===S.drv.driver_number&&(!S.loc.length||t>S.loc[S.loc.length-1].t))S.loc.push({t,x:r.x,y:r.y});
+    }else{
+      LIVE.stats.car.n++;if(t>LIVE.stats.car.t)LIVE.stats.car.t=t;
+      if(S.drv&&r.driver_number===S.drv.driver_number&&(!S.car.length||t>S.car[S.car.length-1].t))S.car.push({t,v:r.speed||0,rpm:r.rpm||0,gear:r.n_gear||0,thr:r.throttle||0,brk:r.brake||0,drs:r.drs||0});
+    }
+  });
+}
+setInterval(()=>{if(!S.live)return;const cut=S.simT-8000;let j=0;while(j<R.loc.length&&R.loc[j].t<cut)j++;if(j>2000){R.loc.splice(0,j);R.bufStart=Math.max(R.bufStart,cut)}
+  if(S.ci>3000){S.car.splice(0,2000);S.ci-=2000}if(S.li>3000){S.loc.splice(0,2000);S.li-=2000}},5000);
+
 /* ---------- carrera ---------- */
 const R={loc:[],ints:[],pos:[],rc:[],wx:[],bufStart:0,bufEnd:0,fetching:false,lastLive:0,disp:{}};
 function resetRace(){Object.assign(R,{loc:[],ints:[],bufStart:0,bufEnd:0,fetching:false,disp:{}})}
@@ -845,6 +889,7 @@ async function rfill(){
     const [l,iv]=await Promise.all([api('location?'+q),isRace()?api('intervals?'+q):Promise.resolve([])]);
     if(g!==S.gen)return;
     const lt=R.loc.at(-1)?.t||0,it=R.ints.at(-1)?.t||0;
+    S.restR={loc:l.length,at:Date.now()};
     R.loc.push(...l.filter(r=>r.x||r.y).map(r=>({t:pd(r.date),n:r.driver_number,x:r.x,y:r.y})).filter(r=>r.t>lt).sort((a,b)=>a.t-b.t));
     R.ints.push(...iv.map(r=>({t:pd(r.date),n:r.driver_number,gap:r.gap_to_leader,int:r.interval})).filter(r=>r.t>it).sort((a,b)=>a.t-b.t));
     if(!R.bufStart)R.bufStart=from;
