@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="pw-version" content="2026.12.04.1130">
+<meta name="pw-version" content="2026.12.04.1230">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -630,7 +630,7 @@ async function selectDriver(num,first){
   if(first)S.simT=S.live?Date.now()-CFG.demoraVivo:(mine[0]?.ts||S.t0);
   const k=S.ses.session_key;
   try{
-    S.radio=(await api(`team_radio?session_key=${k}&driver_number=${num}`)).map(r=>({t:pd(r.date),url:r.recording_url})).filter(r=>r.url).sort((a,b)=>a.t-b.t);S.radioKey='';
+    S.radio=(await api(`team_radio?session_key=${k}&driver_number=${num}`)).map(r=>({t:pd(r.date),url:r.recording_url})).filter(r=>r.url).sort((a,b)=>a.t-b.t);S.radioKey='';if(S.radio.length&&window.pitwall)trWarm();
     if(g!==S.gen)return;
     if(!S.outline){
       const best=mine.filter(x=>x.lap_duration&&!x.is_pit_out_lap).sort((a,b)=>a.lap_duration-b.lap_duration)[0];
@@ -1001,30 +1001,53 @@ const TR_WORKER=`import {pipeline, env} from 'https://cdn.jsdelivr.net/npm/@hugg
 env.allowLocalModels=false;
 let asr=null, mt=null, last=0;
 const prog=(label)=>p=>{if(p&&p.status==='progress'&&p.total>1e6){const now=Date.now();if(now-last>400){last=now;postMessage({type:'status',msg:label+' '+Math.round(p.loaded/p.total*100)+'%'})}}};
+const getAsr=async()=>asr||(asr=await pipeline('automatic-speech-recognition','onnx-community/whisper-tiny.en',{dtype:'q8',progress_callback:prog('Preparando el traductor')}));
 self.onmessage=async e=>{
-  const {id,audio}=e.data;
+  const d=e.data;
   try{
-    if(!asr){postMessage({type:'status',id,msg:'Descargando el modelo de voz (solo la primera vez)…'});asr=await pipeline('automatic-speech-recognition','onnx-community/whisper-base.en',{dtype:'q8',progress_callback:prog('Modelo de voz')})}
-    postMessage({type:'status',id,msg:'Escuchando la radio…'});
-    const r=await asr(audio,{chunk_length_s:30});
-    const en=(r.text||'').trim();
-    if(!mt){postMessage({type:'status',id,msg:'Descargando el traductor (solo la primera vez)…'});mt=await pipeline('translation','Xenova/opus-mt-en-es',{dtype:'q8',progress_callback:prog('Traductor')})}
-    postMessage({type:'status',id,msg:'Traduciendo…'});
-    const t=en?await mt(en):[{translation_text:''}];
-    postMessage({type:'done',id,en,es:(t[0]&&t[0].translation_text)||''});
-  }catch(err){postMessage({type:'error',id,msg:String(err&&err.message||err)})}
+    if(d.type==='warm'){await getAsr();postMessage({type:'warm'});return}
+    if(d.type==='mt'){
+      if(!mt){postMessage({type:'status',msg:'Descargando traductor sin conexión…'});mt=await pipeline('translation','Xenova/opus-mt-en-es',{dtype:'q8',progress_callback:prog('Traductor sin conexión')})}
+      const t=await mt(d.text);postMessage({type:'mt',es:(t[0]&&t[0].translation_text)||''});return}
+    if(!asr)postMessage({type:'status',msg:'Preparando el traductor (solo la primera vez)…'});
+    await getAsr();
+    postMessage({type:'status',msg:'Escuchando la radio…'});
+    const r=await asr(d.audio,{chunk_length_s:30});
+    postMessage({type:'asr',en:(r.text||'').trim()});
+  }catch(err){postMessage({type:'error',msg:String(err&&err.message||err)})}
 };`;
 function trWorker(){
   if(TR.w)return TR.w;
   TR.w=new Worker(URL.createObjectURL(new Blob([TR_WORKER],{type:'text/javascript'})),{type:'module'});
-  TR.w.onmessage=e=>{const d=e.data,u=TR.cur;if(!u)return;
+  TR.w.onmessage=async e=>{const d=e.data,u=TR.cur;
+    if(d.type==='warm'){TR.warm=true;return}
+    if(!u)return;
     if(d.type==='status'){TR.res[u]={st:d.msg}}
-    else if(d.type==='done'){TR.res[u]={en:d.en,es:fixEs(d.es,d.en)};trSave();trNext()}
+    else if(d.type==='asr'){
+      d.en=(d.en||'').replace(/\b[Bb]ox ?box\b/g,'Box, box');TR.en=d.en;
+      if(!d.en){TR.res[u]={en:'',es:''};trSave();trNext()}
+      else{TR.res[u]={st:'Traduciendo…'};S.radioKey='';renderRadio();
+        const es=await trOnline(d.en);
+        if(es!=null){TR.res[u]={en:d.en,es:fixEs(es,d.en)};trSave();trNext()}
+        else TR.w.postMessage({type:'mt',text:d.en});
+      }
+    }
+    else if(d.type==='mt'){TR.res[u]={en:TR.en,es:fixEs(d.es,TR.en)};trSave();trNext()}
     else if(d.type==='error'){TR.res[u]={err:'No se pudo traducir.'};console.warn(d.msg);trNext()}
     S.radioKey='';renderRadio()};
   TR.w.onerror=e=>{if(TR.cur)TR.res[TR.cur]={err:'No se pudo cargar el traductor.'};TR.w=null;trNext();S.radioKey='';renderRadio()};
   return TR.w;
 }
+// Traducción en línea liviana (sin descargas); si falla, se usa el traductor sin conexión
+async function trOnline(text){
+  try{
+    if(window.pitwall?.translate)return await window.pitwall.translate(text);
+    const r=await fetch('https://api.mymemory.translated.net/get?langpair=en%7Ces&q='+encodeURIComponent(text));
+    const j=await r.json();const t=j?.responseData?.translatedText;
+    return (r.ok&&t&&!/MYMEMORY WARNING/i.test(t))?t:null;
+  }catch(e){return null}
+}
+function trWarm(){if(!TR.warm&&!TR.warming){TR.warming=true;setTimeout(()=>{try{trWorker().postMessage({type:'warm'})}catch(e){}},2500)}}
 function trSave(){const ks=Object.keys(TR.res).filter(k=>TR.res[k].es!=null).slice(-150),o={};ks.forEach(k=>o[k]=TR.res[k]);try{localStorage.setItem('pw_trres',JSON.stringify(o))}catch(e){}}
 function trQueue(u){if(TR.q.includes(u)||TR.cur===u)return;TR.res[u]={st:'En cola…'};TR.q.push(u);if(!TR.busy)trNext()}
 async function trNext(){
@@ -1037,12 +1060,12 @@ async function trNext(){
     const tmp=new OfflineAudioContext(1,16000,16000),ab=await tmp.decodeAudioData(buf);
     const off=new OfflineAudioContext(1,Math.max(1,Math.ceil(ab.duration*16000)),16000),src=off.createBufferSource();src.buffer=ab;src.connect(off.destination);src.start();
     const pcm=(await off.startRendering()).getChannelData(0);
-    trWorker().postMessage({id:1,audio:pcm},[pcm.buffer]);
+    trWorker().postMessage({type:'asr',audio:pcm},[pcm.buffer]);
   }catch(e){TR.res[u]={err:window.pitwall?'No se pudo bajar el audio.':'La traducción de radios funciona en la app de Windows.'};S.radioKey='';renderRadio();trNext()}
 }
 // Ajustes de jerga de F1 sobre la traducción automática
 function fixEs(es,en){
-  let t=es||'';const E=(en||'').toLowerCase();
+  let t=(es||'').replace(/\b[Bb]ox ?box\b/g,'Box, box');const E=(en||'').toLowerCase().replace(/\bbox ?box\b/g,'box box');
   if(/\bbox,? box\b|\bbox this lap\b|\bbox now\b/.test(E))t=t.replace(/\b[Cc]aja,? caja\b/g,'Box, box').replace(/\b(a la |la )?caja (esta|en esta) vuelta\b/gi,'box en esta vuelta').replace(/\b[Cc]aja ahora\b/g,'Box ahora');
   if(/\bpush\b/.test(E))t=t.replace(/\b[Ee]mpuja(r)?( ahora)?\b/g,(m,r,a)=>'A fondo'+(a||''));
   if(/\bcopy\b/.test(E))t=t.replace(/\b[Cc]opia(r)?\b/g,'Recibido');
