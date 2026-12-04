@@ -419,7 +419,7 @@ body{padding-bottom:calc(72px + env(safe-area-inset-bottom))}
     </div>
     <div class="sec2" id="appSec" hidden>
       <h3>Actualizaciones</h3>
-      <p class="note" style="margin:0 0 8px">Pegá la dirección de tu Pit Wall en GitHub Pages. La app la carga al abrir, así cada vez que subís un archivo nuevo se actualiza sola. Sin internet usa la versión que trae adentro.</p>
+      <p class="note" style="margin:0 0 8px">Pegá la dirección de tu Pit Wall en GitHub Pages. La app la carga al abrir, así cada vez que subís un archivo nuevo se actualiza sola. Sin internet usa la versión que trae adentro. Si algo sale mal, Ctrl+Shift+R vuelve a la versión interna.</p>
       <label class="lbl" for="upUrl">Dirección (https://…github.io/…)</label>
       <input id="upUrl" type="url" inputmode="url" placeholder="https://tu-usuario.github.io/pitwall/">
       <div class="row"><button type="button" id="upLocal">Usar versión interna</button><button type="button" class="go" id="upSave" style="min-height:44px;font-size:16px">Guardar y recargar</button></div>
@@ -460,8 +460,16 @@ const CRED={
   async load(){if(window.pitwall?.loadCred)return window.pitwall.loadCred();try{return JSON.parse(decodeURIComponent(escape(atob(ls('cred')||''))))}catch(e){return null}},
   async clear(){if(window.pitwall?.clearCred)await window.pitwall.clearCred();ls('cred','')}
 };
+// En la app de Windows las consultas pasan por adentro (sin CORS); en el navegador, fetch normal
+async function http(url,token){
+  if(window.pitwall?.get){const r=await window.pitwall.get(url,token);if(r.status===0)throw new Error(r.body||'sin conexión');return{status:r.status,ok:r.status>=200&&r.status<300,json:async()=>JSON.parse(r.body)}}
+  try{return await fetch(url,{headers:token?{Authorization:'Bearer '+token}:{}})}
+  catch(e){if(token){const er=new Error('cors');er.code='cors';throw er}throw e}
+}
 async function of1Login(u,p){
-  const r=await fetch('https://api.openf1.org/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({username:u,password:p})});
+  let r;
+  if(window.pitwall?.token){const x=await window.pitwall.token(u,p);if(x.status===0)throw new Error('Sin conexión con OpenF1.');r={status:x.status,ok:x.status===200,json:async()=>JSON.parse(x.body)}}
+  else r=await fetch('https://api.openf1.org/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({username:u,password:p})});
   if(!r.ok)throw new Error(r.status===401?'Email o contraseña incorrectos.':'OpenF1 respondió '+r.status+'.');
   const j=await r.json();S.token=j.access_token;S.tokExp=Date.now()+(+j.expires_in||3600)*1000;
   ls('tok',S.token);ls('tokExp',String(S.tokExp));ls('of1u',u);
@@ -479,7 +487,7 @@ async function ensureToken(force){
 async function api(path){
   await ensureToken();
   for(let i=0;i<4;i++){
-    const r=await fetch(API+path,{headers:S.token?{Authorization:'Bearer '+S.token}:{}});
+    const r=await http(API+path,S.token);
     if(r.status===429){await sleep(1200*(i+1));continue}
     if((r.status===401||r.status===403)&&S.token&&i===0){await ensureToken(true);if(S.token)continue}
     if(r.status===401||r.status===403){const e=new Error('bloqueado');e.code=401;throw e}
@@ -560,7 +568,8 @@ function fail(e){
   if(e.code===401){
     status(S.token?'OpenF1 rechazó la cuenta: revisá que la suscripción esté activa.':'Hay una sesión en vivo: OpenF1 corta el acceso gratis hasta que termine. Reintento en 2 minutos, o entrá con tu cuenta OpenF1 desde el ícono de cuenta.');
     S.retry=setTimeout(init,120000);
-  }else{status('Sin señal del muro ('+e.message+'). Reintento en 30 s.');S.retry=setTimeout(init,30000)}
+  }else if(e.code==='cors'){status('Con sesión en vivo, OpenF1 no deja usar la cuenta desde el navegador del celular. En la app de Windows funciona. Reintento en 2 minutos.');S.retry=setTimeout(init,120000)}
+  else{status('Sin señal del muro ('+e.message+'). Reintento en 30 s.');S.retry=setTimeout(init,30000)}
 }
 async function pick(ses){
   S.gen++;S.ses=ses;S.outline=null;S.bounds=null;resetRace();S.radio=[];
@@ -800,7 +809,8 @@ $('#accForm').addEventListener('submit',async e=>{e.preventDefault();const u=$('
   finally{$('#accGo').disabled=false;$('#accGo').textContent='Entrar'}});
 $('#accOut').addEventListener('click',async()=>{await CRED.clear();S.token='';S.tokExp=0;ls('tok','');ls('tokExp','0');$('#cfg').hidden=true;init()});
 $('#cfgX2').addEventListener('click',()=>{$('#cfg').hidden=true});
-$('#upSave').addEventListener('click',async()=>{const u=$('#upUrl').value.trim();if(u&&!/^https:\/\/[^\s]+$/.test(u)){$('#upMsg').textContent='La dirección tiene que empezar con https://';return}await window.pitwall.setUrl(u)});
+$('#upSave').addEventListener('click',async()=>{const u=$('#upUrl').value.trim();if(u&&!/^https:\/\/[^\s]+$/.test(u)){$('#upMsg').textContent='La dirección tiene que empezar con https://';return}
+  if(/^https:\/\/(www\.)?github\.com\//i.test(u)){const m=u.match(/github\.com\/([^\/]+)\/([^\/.#?]+)/i);$('#upMsg').textContent='Esa es la dirección del repositorio, no la del visor.'+(m?' Probá con https://'+m[1].toLowerCase()+'.github.io/'+m[2]+'/':'');if(m)$('#upUrl').value='https://'+m[1].toLowerCase()+'.github.io/'+m[2]+'/';return}await window.pitwall.setUrl(u)});
 $('#upLocal').addEventListener('click',()=>window.pitwall.setUrl(''));
 $('#cfgX').addEventListener('click',()=>{$('#cfg').hidden=true});
 $('#wAgain').addEventListener('click',()=>{$('#cfg').hidden=true;welcome('who')});
@@ -986,7 +996,7 @@ const TCOL={mercedes:'27F4D2',ferrari:'E8002D',red_bull:'3671C6',mclaren:'FF8000
 const TNAME={mercedes:'Mercedes',ferrari:'Ferrari',red_bull:'Red Bull Racing',mclaren:'McLaren',rb:'Racing Bulls',alpine:'Alpine',haas:'Haas',audi:'Audi',williams:'Williams',aston_martin:'Aston Martin',cadillac:'Cadillac'};
 const teamId=n=>{n=(n||'').toLowerCase();return n.includes('mclaren')?'mclaren':n.includes('mercedes')?'mercedes':n.includes('ferrari')?'ferrari':(n.includes('racing bulls')||n.includes('visa')||n==='rb'||n.startsWith('rb '))?'rb':n.includes('red bull')?'red_bull':n.includes('alpine')?'alpine':n.includes('haas')?'haas':(n.includes('audi')||n.includes('sauber'))?'audi':n.includes('williams')?'williams':n.includes('aston')?'aston_martin':n.includes('cadillac')?'cadillac':n.replace(/\W+/g,'_')};
 const D={drivers:[],teams:[],next:null};
-async function jol(path){const r=await fetch(JOL+path);if(!r.ok)throw new Error('HTTP '+r.status);return (await r.json()).MRData}
+async function jol(path){const r=await http(JOL+path);if(!r.ok)throw new Error('HTTP '+r.status);return (await r.json()).MRData}
 async function loadDash(){
   try{
     const [ds,cs,nx]=await Promise.all([jol('driverStandings.json'),jol('constructorStandings.json'),jol('next.json').catch(()=>null)]);
